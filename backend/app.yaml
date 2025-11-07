@@ -1,0 +1,6 @@
+runtime: python311
+service: backend
+
+handlers:
+- url: /.*
+  script: auto

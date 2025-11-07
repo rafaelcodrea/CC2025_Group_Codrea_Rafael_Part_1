@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Proiect CC</title>
+</head>
+<body>
+    <h1>Date de la Backend:</h1>
+    <p id="data-container">Loading...</p>
+
+    <script>
+        
+const API_URL = "https://backend-dot-project-cc-2025.ew.r.appspot.com/api/data";
+        fetch(API_URL)
+            .then(response => response.json())
+            .then(data => {
+                document.getElementById("data-container").innerText = data.message;
+            })
+            .catch(error => {
+                document.getElementById("data-container").innerText = "Eroare la incarcarea datelor.";
+                console.error('Error:', error);
+            });
+    </script>
+</body>
+</html>
