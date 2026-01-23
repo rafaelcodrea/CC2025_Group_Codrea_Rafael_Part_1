@@ -1,91 +1,223 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ro">
 <head>
-    <meta charset="UTF-8">
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Proiect Cloud Computing</title>
+    <style>
+        body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 24px; }
+        button { padding: 10px 14px; margin-right: 10px; cursor: pointer; }
+        .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 10px 0 18px; }
+        .card { border: 1px solid #ddd; border-radius: 10px; padding: 14px; margin: 12px 0; }
+        pre { background: #f7f7f7; padding: 12px; border-radius: 10px; overflow:auto; }
+        .muted { color: #666; }
+        .warn { color: #a15c00; }
+    </style>
 </head>
 <body>
 
 <h1>Proiect Cloud Computing</h1>
+<p class="muted">
+    Frontend pe Azure Static Web Apps + autentificare AWS Cognito (Hosted UI) + apel API cu JWT.
+</p>
 
-<button id="loginBtn">Login cu Cognito</button>
-<button id="logoutBtn" style="display:none;">Logout</button>
+<div class="card">
+    <h2>Autentificare</h2>
+    <div class="row">
+        <button id="loginBtn">Login cu Cognito</button>
+        <button id="logoutBtn" style="display:none;">Logout</button>
+        <span id="authState" class="muted">Neautentificat</span>
+    </div>
 
-<h2>User claims</h2>
-<pre id="claims">Neautentificat</pre>
+    <h3>Claims (rezumat)</h3>
+    <pre id="claims">—</pre>
 
-<h2>Date de la Backend</h2>
-<pre id="data">—</pre>
+    <details>
+        <summary class="muted">Token complet (debug)</summary>
+        <pre id="tokenDebug">—</pre>
+    </details>
+</div>
+
+<div class="card">
+    <h2>Backend (Azure)</h2>
+    <p class="muted">
+        Endpoint-uri așteptate: <code>/api/profile</code> și <code>/api/data</code> (ambele cu Bearer token).
+    </p>
+    <div class="row">
+        <button id="btnProfile" disabled>GET /api/profile</button>
+        <button id="btnData" disabled>GET /api/data</button>
+    </div>
+
+    <h3>Răspuns /api/profile</h3>
+    <pre id="profile">—</pre>
+
+    <h3>Răspuns /api/data</h3>
+    <pre id="data">—</pre>
+
+    <p id="backendHint" class="warn"></p>
+</div>
 
 <script>
-    // === CONFIG ===
-    const COGNITO_DOMAIN = "XXXX.auth.eu-central-1.amazoncognito.com";
-    const CLIENT_ID = "YYYYYYYYYYYY";
-    const REDIRECT_URI = "https://nice-forest-06fd2641e.6.azurestaticapps.net/";
-    const BACKEND_URL = "https://<BACKEND-AZURE>.azurewebsites.net/api/data";
+    // =========================
+    // CONFIG (schimbă astea!)
+    // =========================
+    const COGNITO_DOMAIN = "XXXX.auth.eu-central-1.amazoncognito.com"; // ex: abcdefghij.auth.eu-central-1.amazoncognito.com
+    const CLIENT_ID = "YYYYYYYYYYYYYYYYYYYYYYYYYY";                   // App client ID din Cognito
+    const REDIRECT_URI = "https://nice-forest-06fd2641e.6.azurestaticapps.net/"; // URL-ul tău de SWA (fără /callback, aici e root)
+    const BACKEND_BASE_URL = "https://<BACKEND-AZURE>.azurewebsites.net";       // ex: https://cloud-backend-api.azurewebsites.net
 
-    // === HELPERS ===
+    // Pentru login implicit flow (response_type=token) trebuie să fie activ "Implicit grant" în Cognito App Client.
+    // Scopes: openid email profile (profile e util pt custom attributes).
+    const SCOPES = "openid+email+profile";
+
+    // =========================
+    // HELPERS
+    // =========================
     function parseJwt(token) {
-        const base64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-        return JSON.parse(atob(base64));
+        const parts = token.split(".");
+        if (parts.length !== 3) throw new Error("JWT invalid");
+        const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+        const json = decodeURIComponent(
+            atob(base64).split("").map(c => "%" + ("00" + c.charCodeAt(0).toString(16)).slice(-2)).join("")
+        );
+        return JSON.parse(json);
     }
 
-    function getTokenFromUrl() {
-        const hash = new URLSearchParams(window.location.hash.substring(1));
-        return hash.get("id_token");
+    function getTokenFromUrlFragment() {
+        // Cognito implicit flow întoarce token-urile în fragment (#...)
+        const hash = window.location.hash.startsWith("#") ? window.location.hash.substring(1) : "";
+        const params = new URLSearchParams(hash);
+        return params.get("id_token");
     }
 
-    // === LOGIN ===
-    document.getElementById("loginBtn").onclick = () => {
-        const url =
+    function clearUrlFragment() {
+        // Curăță #id_token=... din URL după ce l-am salvat
+        window.history.replaceState({}, document.title, window.location.pathname);
+    }
+
+    function setAuthUI(isAuthed, text) {
+        document.getElementById("loginBtn").style.display = isAuthed ? "none" : "inline-block";
+        document.getElementById("logoutBtn").style.display = isAuthed ? "inline-block" : "none";
+        document.getElementById("btnProfile").disabled = !isAuthed;
+        document.getElementById("btnData").disabled = !isAuthed;
+        document.getElementById("authState").innerText = text;
+    }
+
+    async function callApi(path, token) {
+        const url = BACKEND_BASE_URL.replace(/\/$/, "") + path;
+        const res = await fetch(url, {
+            headers: { "Authorization": "Bearer " + token }
+        });
+        const bodyText = await res.text();
+        let body;
+        try { body = JSON.parse(bodyText); } catch { body = bodyText; }
+        return { status: res.status, body };
+    }
+
+    // =========================
+    // LOGIN / LOGOUT
+    // =========================
+    const loginBtn = document.getElementById("loginBtn");
+    const logoutBtn = document.getElementById("logoutBtn");
+
+    loginBtn.onclick = () => {
+        const loginUrl =
             `https://${COGNITO_DOMAIN}/login` +
-            `?client_id=${CLIENT_ID}` +
+            `?client_id=${encodeURIComponent(CLIENT_ID)}` +
             `&response_type=token` +
-            `&scope=openid+email+profile` +
+            `&scope=${SCOPES}` +
             `&redirect_uri=${encodeURIComponent(REDIRECT_URI)}`;
-
-        window.location.href = url;
+        window.location.href = loginUrl;
     };
 
-    // === LOGOUT ===
-    document.getElementById("logoutBtn").onclick = () => {
+    logoutBtn.onclick = () => {
         localStorage.removeItem("id_token");
-        document.getElementById("claims").innerText = "Neautentificat";
-        document.getElementById("data").innerText = "—";
-        document.getElementById("loginBtn").style.display = "inline";
-        document.getElementById("logoutBtn").style.display = "none";
+        // Logout complet din Cognito Hosted UI
+        const logoutUrl =
+            `https://${COGNITO_DOMAIN}/logout` +
+            `?client_id=${encodeURIComponent(CLIENT_ID)}` +
+            `&logout_uri=${encodeURIComponent(REDIRECT_URI)}`;
+        window.location.href = logoutUrl;
     };
 
-    // === ON LOAD ===
-    let token = localStorage.getItem("id_token") || getTokenFromUrl();
+    // =========================
+    // ON LOAD: token handling + UI
+    // =========================
+    const claimsEl = document.getElementById("claims");
+    const tokenDebugEl = document.getElementById("tokenDebug");
+    const backendHintEl = document.getElementById("backendHint");
+
+    let token = localStorage.getItem("id_token") || getTokenFromUrlFragment();
 
     if (token) {
+        // Persistă token
         localStorage.setItem("id_token", token);
-        window.history.replaceState({}, document.title, "/");
+        clearUrlFragment();
 
-        const claims = parseJwt(token);
-        document.getElementById("claims").innerText =
-            JSON.stringify(claims, null, 2);
+        try {
+            const claims = parseJwt(token);
 
-        document.getElementById("loginBtn").style.display = "none";
-        document.getElementById("logoutBtn").style.display = "inline";
+            // Role din groups
+            const groups = claims["cognito:groups"] || [];
+            const role = groups.includes("admin") ? "admin" : (groups.includes("user") ? "user" : "unknown");
 
-        // === CALL BACKEND WITH TOKEN ===
-        fetch(BACKEND_URL, {
-            headers: {
-                "Authorization": "Bearer " + token
+            // device_id (custom attribute)
+            const deviceId = claims["custom:device_id"] || null;
+
+            // Afisează rezumat clar (cerință)
+            const summary = {
+                email: claims.email || null,
+                sub: claims.sub || null,
+                role,
+                device_id: deviceId,
+                groups
+            };
+
+            claimsEl.innerText = JSON.stringify(summary, null, 2);
+            tokenDebugEl.innerText = token;
+            setAuthUI(true, `Autentificat ca ${summary.email || "user"} (role: ${role})`);
+
+            // Hint dacă backend-ul nu e configurat
+            if (BACKEND_BASE_URL.includes("<BACKEND-AZURE>")) {
+                backendHintEl.innerText = "ATENȚIE: BACKEND_BASE_URL este încă placeholder. Înlocuiește cu URL-ul backend-ului tău din Azure (azurewebsites.net).";
+            } else {
+                backendHintEl.innerText = "";
             }
-        })
-            .then(r => r.json())
-            .then(d => {
-                document.getElementById("data").innerText =
-                    JSON.stringify(d, null, 2);
-            })
-            .catch(e => {
-                document.getElementById("data").innerText = "Eroare backend";
-                console.error(e);
-            });
+        } catch (e) {
+            // Token invalid -> curățăm
+            console.error(e);
+            localStorage.removeItem("id_token");
+            claimsEl.innerText = "Token invalid. Apasă Login din nou.";
+            tokenDebugEl.innerText = "—";
+            setAuthUI(false, "Neautentificat");
+        }
+    } else {
+        claimsEl.innerText = "Neautentificat. Apasă Login.";
+        tokenDebugEl.innerText = "—";
+        setAuthUI(false, "Neautentificat");
     }
+
+    // =========================
+    // API buttons
+    // =========================
+    const profileEl = document.getElementById("profile");
+    const dataEl = document.getElementById("data");
+
+    document.getElementById("btnProfile").onclick = async () => {
+        const t = localStorage.getItem("id_token");
+        if (!t) return alert("Nu ești autentificat.");
+        profileEl.innerText = "Loading...";
+        const out = await callApi("/api/profile", t);
+        profileEl.innerText = JSON.stringify(out, null, 2);
+    };
+
+    document.getElementById("btnData").onclick = async () => {
+        const t = localStorage.getItem("id_token");
+        if (!t) return alert("Nu ești autentificat.");
+        dataEl.innerText = "Loading...";
+        const out = await callApi("/api/data", t);
+        dataEl.innerText = JSON.stringify(out, null, 2);
+    };
 </script>
 
 </body>
