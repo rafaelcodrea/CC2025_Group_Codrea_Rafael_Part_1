@@ -2,26 +2,91 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>Proiect CC</title>
+    <title>Proiect Cloud Computing</title>
 </head>
 <body>
-    <h1>Date de la Backend:</h1>
-    <p id="data-container">Loading...</p>
 
-    <script>
+<h1>Proiect Cloud Computing</h1>
 
+<button id="loginBtn">Login cu Cognito</button>
+<button id="logoutBtn" style="display:none;">Logout</button>
 
+<h2>User claims</h2>
+<pre id="claims">Neautentificat</pre>
 
-const API_URL = "https://backend-dot-project-cc-2025.ew.r.appspot.com/api/data";
-        fetch(API_URL)
-            .then(response => response.json())
-            .then(data => {
-                document.getElementById("data-container").innerText = data.message;
+<h2>Date de la Backend</h2>
+<pre id="data">—</pre>
+
+<script>
+    // === CONFIG ===
+    const COGNITO_DOMAIN = "XXXX.auth.eu-central-1.amazoncognito.com";
+    const CLIENT_ID = "YYYYYYYYYYYY";
+    const REDIRECT_URI = "https://nice-forest-06fd2641e.6.azurestaticapps.net/";
+    const BACKEND_URL = "https://<BACKEND-AZURE>.azurewebsites.net/api/data";
+
+    // === HELPERS ===
+    function parseJwt(token) {
+        const base64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+        return JSON.parse(atob(base64));
+    }
+
+    function getTokenFromUrl() {
+        const hash = new URLSearchParams(window.location.hash.substring(1));
+        return hash.get("id_token");
+    }
+
+    // === LOGIN ===
+    document.getElementById("loginBtn").onclick = () => {
+        const url =
+            `https://${COGNITO_DOMAIN}/login` +
+            `?client_id=${CLIENT_ID}` +
+            `&response_type=token` +
+            `&scope=openid+email+profile` +
+            `&redirect_uri=${encodeURIComponent(REDIRECT_URI)}`;
+
+        window.location.href = url;
+    };
+
+    // === LOGOUT ===
+    document.getElementById("logoutBtn").onclick = () => {
+        localStorage.removeItem("id_token");
+        document.getElementById("claims").innerText = "Neautentificat";
+        document.getElementById("data").innerText = "—";
+        document.getElementById("loginBtn").style.display = "inline";
+        document.getElementById("logoutBtn").style.display = "none";
+    };
+
+    // === ON LOAD ===
+    let token = localStorage.getItem("id_token") || getTokenFromUrl();
+
+    if (token) {
+        localStorage.setItem("id_token", token);
+        window.history.replaceState({}, document.title, "/");
+
+        const claims = parseJwt(token);
+        document.getElementById("claims").innerText =
+            JSON.stringify(claims, null, 2);
+
+        document.getElementById("loginBtn").style.display = "none";
+        document.getElementById("logoutBtn").style.display = "inline";
+
+        // === CALL BACKEND WITH TOKEN ===
+        fetch(BACKEND_URL, {
+            headers: {
+                "Authorization": "Bearer " + token
+            }
+        })
+            .then(r => r.json())
+            .then(d => {
+                document.getElementById("data").innerText =
+                    JSON.stringify(d, null, 2);
             })
-            .catch(error => {
-                document.getElementById("data-container").innerText = "Eroare la incarcarea datelor.";
-                console.error('Error:', error);
+            .catch(e => {
+                document.getElementById("data").innerText = "Eroare backend";
+                console.error(e);
             });
-    </script>
+    }
+</script>
+
 </body>
 </html>
